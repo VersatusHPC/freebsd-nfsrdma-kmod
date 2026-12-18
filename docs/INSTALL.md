@@ -119,6 +119,11 @@ seconds: that client asks for a retry count of 6, and the path's
 acknowledgement timeout was about 4.2 seconds. With the default interval the
 server reclaimed a lost client 91 to 150 seconds after the loss.
 
+With the same client on RoCEv2 over 40 Gb/s Ethernet the retry time measured
+12 to 13 seconds, and the server reclaimed a lost client 77 to 130 seconds
+after the loss. The acknowledgement timeout comes from the client's
+connection request, so the bound differs between fabrics and clients.
+
 What is reclaimed is the connection: its queue pair, completion queues,
 registered buffers and CM identifier. The NFS server can keep the small krpc
 transport object of a closed connection for as long as an NFSv4.1 session
