@@ -114,11 +114,23 @@ multiplied by the client's requested retry count plus one, for the first
 transmission. A healthy client stays connected however long it is idle. Busy
 connections are not probed.
 
+With a Linux client on 100 Gb/s InfiniBand the retry time measured 29 to 30
+seconds: that client asks for a retry count of 6, and the path's
+acknowledgement timeout was about 4.2 seconds. With the default interval the
+server reclaimed a lost client 91 to 150 seconds after the loss.
+
 What is reclaimed is the connection: its queue pair, completion queues,
 registered buffers and CM identifier. The NFS server can keep the small krpc
 transport object of a closed connection for as long as an NFSv4.1 session
 refers to it, as it does for a TCP connection. That ends when the client
 returns or its NFSv4 state expires.
+
+A connection also holds up to 16 buffers for RDMA Reads, 1,052,672 bytes
+each. When the connection closes, they go back to a cache that all
+connections share. The cache keeps at most 256 buffers and frees them under
+memory pressure and when the module unloads. In `vmstat -m`, the `nfsrdma`
+memory of a server without RDMA connections is therefore a whole number of
+such buffers, not zero.
 
 To change the interval:
 
@@ -127,8 +139,9 @@ sysctl vfs.nfsd.rdma_keepalive=60
 ```
 
 The range is 0–3600 seconds, and 0 turns the probes off. A new value applies
-to all connections after the pass that is already scheduled. To set it when
-the module loads, add `vfs.nfsd.rdma_keepalive="60"` to `/boot/loader.conf`.
+to all connections after the pass that is already scheduled, so a shorter
+interval can take one old interval to show. To set it when the module loads,
+add `vfs.nfsd.rdma_keepalive="60"` to `/boot/loader.conf`.
 
 The probe shows that the client's adapter still holds its end of the
 connection. It does not show that the client's operating system is
