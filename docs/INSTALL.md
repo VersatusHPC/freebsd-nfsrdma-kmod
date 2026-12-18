@@ -94,6 +94,60 @@ provide the callback reserve plus room for forward requests and reposts.
 To set the limit when the module loads, add
 `vfs.nfsd.rdma_callback_credits="8"` to `/boot/loader.conf`.
 
+### Connection keepalive
+
+An RDMA connection reports nothing when its client loses power. Nothing is
+being sent, so nothing fails, and the server would keep the connection's
+queue pair and buffers until nfsd stops.
+
+The server therefore probes connections that go silent. Every 60 seconds
+it looks at each connection and, if nothing arrived on it since the
+previous look, sends it a zero-length RDMA Write. The client's adapter
+acknowledges the probe by itself; the client's NFS code does not see it and
+no receive buffer or credit is used. If no acknowledgement arrives within
+the retry time that the connection manager negotiated, the server closes
+the connection and releases its resources.
+
+A client that disappears is therefore reclaimed within about two intervals
+and one retry time. The retry time is the path's acknowledgement timeout
+multiplied by the client's requested retry count plus one, for the first
+transmission. A healthy client stays connected however long it is idle. Busy
+connections are not probed.
+
+What is reclaimed is the connection: its queue pair, completion queues,
+registered buffers and CM identifier. The NFS server can keep the small krpc
+transport object of a closed connection for as long as an NFSv4.1 session
+refers to it, as it does for a TCP connection. That ends when the client
+returns or its NFSv4 state expires.
+
+To change the interval:
+
+```sh
+sysctl vfs.nfsd.rdma_keepalive=60
+```
+
+The range is 0–3600 seconds, and 0 turns the probes off. A new value applies
+to all connections after the pass that is already scheduled. To set it when
+the module loads, add `vfs.nfsd.rdma_keepalive="60"` to `/boot/loader.conf`.
+
+The probe shows that the client's adapter still holds its end of the
+connection. It does not show that the client's operating system is
+responsive. If the path to a healthy client is down for longer than the
+retry time while a probe is outstanding, the server closes the connection
+and the client connects again when it next uses the mount.
+
+The client's queue pair must accept RDMA Writes. Every NFS client needs
+that to receive a reply larger than the inline limit, and the connection
+manager enables it. For a client that refuses them, set the interval to 0.
+
+The kernel log reports a connection closed this way, with the completion
+status of the probe. Status 12 is retry exhaustion. The message is
+rate-limited.
+
+```
+nfsrdma: keepalive probe failed (12), closing
+```
+
 ## Build without ports
 
 From the repository root:

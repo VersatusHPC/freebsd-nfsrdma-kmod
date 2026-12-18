@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+- Probe silent connections with a zero-length RDMA Write and close the ones
+  whose peer no longer acknowledges, so a client that loses power no longer
+  holds its queue pair and buffers until nfsd stops.
+- Add `vfs.nfsd.rdma_keepalive`, the probe interval in seconds, defaulting
+  to 60. Zero disables the probes.
+- Keep a transport reference for each connection until its disconnect
+  upcall returns. A pool thread could free the transport first once it was
+  marked dead, most easily after a stalled callback window.
+
 ## 0.3.2026111101
 
 - Use GNU gzip to produce matching release archives on zlib and zlib-ng systems.
