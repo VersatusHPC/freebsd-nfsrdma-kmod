@@ -50,6 +50,32 @@ SYSCTL_PROC(_vfs_nfsd, OID_AUTO, rdma_callback_credits,
     sysctl_nfsd_rdma_callback_credits, "I",
     "Maximum outstanding RDMA callbacks per new connection (1-64)");
 
+static u_int svc_rdma_keepalive = SVC_RDMA_KEEPALIVE;
+
+/*
+ * Only stores the interval.  The handler also runs for the loader tunable,
+ * before MOD_LOAD has set up any lock, so it cannot arm the pass itself; the
+ * pass reads the value each time it re-arms.
+ */
+static int
+sysctl_nfsd_rdma_keepalive(SYSCTL_HANDLER_ARGS)
+{
+	int error, secs;
+
+	secs = atomic_load_acq_int(&svc_rdma_keepalive);
+	error = sysctl_handle_int(oidp, &secs, 0, req);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+	if (secs < 0 || secs > SVC_RDMA_KEEPALIVE_MAX)
+		return (EINVAL);
+	atomic_store_rel_int(&svc_rdma_keepalive, secs);
+	return (0);
+}
+SYSCTL_PROC(_vfs_nfsd, OID_AUTO, rdma_keepalive,
+    CTLTYPE_INT | CTLFLAG_MPSAFE | CTLFLAG_RWTUN, NULL, 0,
+    sysctl_nfsd_rdma_keepalive, "I",
+    "Seconds between liveness probes of idle RDMA connections (0 disables)");
+
 struct svc_rdma_listener svc_rdma_listener = {
 	.sl_id = NULL,
 	.sl_id6 = NULL,
@@ -593,6 +619,190 @@ svc_rdma_conn_close(struct svc_rdma_conn *conn)
 }
 
 /*
+ * Liveness of a silent peer.  A reliable connected queue pair stays in RTS
+ * for as long as nothing is sent on it, whether or not the other end still
+ * exists.  A client that loses power sends no DREQ, and with no work request
+ * outstanding here nothing ever times out, so the connection would keep its
+ * queue pair, mapped buffers and SVCXPRT until nfsd stops.  The krpc idle
+ * reaper is no answer: it would also take a healthy idle client, and it
+ * shuts down a socket this transport does not have.
+ *
+ * Instead one task passes over the registry every vfs.nfsd.rdma_keepalive
+ * seconds, and only while there are connections.  A connection that received
+ * anything since the pass before is left alone.  Any other is sent a
+ * zero-length RDMA Write.  The peer's adapter acknowledges that by itself,
+ * consuming no receive and checking no remote key (InfiniBand C9-88), so a
+ * live peer just completes the probe and its upper layer never sees it.  The
+ * queue pair must permit RDMA Writes, which the CM enables on every queue
+ * pair it brings up and which a client needs anyway to be sent a reply
+ * longer than the inline limit.
+ *
+ * A dead peer acknowledges nothing.  The queue pair sends the probe once and
+ * then as many more times as the retry count the CM negotiated, waits the
+ * acknowledgement timeout each time, and completes it in error; the
+ * connection then goes through the ordinary teardown.  The probe is posted
+ * no later than the second pass after the peer vanished, so the connection
+ * is reclaimed within about two intervals and that retry time.
+ */
+static struct timeout_task svc_rdma_keepalive_task;
+static bool svc_rdma_keepalive_armed;	/* svc_rdma_conns_lock */
+
+/*
+ * With probing disabled the pass keeps its schedule at the default interval
+ * and probes nothing, so that enabling it again reaches the connections
+ * already up.
+ */
+static int
+svc_rdma_keepalive_ticks(void)
+{
+	u_int secs;
+
+	secs = atomic_load_acq_int(&svc_rdma_keepalive);
+	if (secs == 0)
+		secs = SVC_RDMA_KEEPALIVE;
+	return (secs * hz);
+}
+
+/*
+ * Probe completion, on the send CQ.  For a lost peer the status is retry
+ * exhaustion.  Whatever the status, a failed work request leaves the queue
+ * pair in the error state, so the connection is closed.  For a flush caused
+ * by the teardown's own drain the close finds SC_CLOSING and does nothing.
+ */
+static void
+svc_rdma_wc_keepalive(struct ib_cq *cq, struct ib_wc *wc)
+{
+	struct svc_rdma_conn *conn;
+
+	MPASS(cq->poll_ctx == IB_POLL_WORKQUEUE);
+
+	conn = container_of(wc->wr_cqe, struct svc_rdma_conn, sc_ka_cqe);
+
+	if (wc->status == IB_WC_SUCCESS) {
+		mtx_lock(&conn->sc_lock);
+		conn->sc_ka_pending = false;
+		mtx_unlock(&conn->sc_lock);
+		return;
+	}
+
+	if (wc->status != IB_WC_WR_FLUSH_ERR &&
+	    ppsratecheck(&svc_rdma_log_last, &svc_rdma_log_pps, 5))
+		printf("nfsrdma: keepalive probe failed (%u), closing\n",
+		    wc->status);
+	svc_rdma_conn_close(conn);
+}
+
+/*
+ * Probe one connection unless it showed life since the pass before.  The post
+ * follows the reply send: gated on SC_UP and counted in sc_sends, so the
+ * teardown barrier waits it out and the probe is on the send queue ahead of
+ * ib_drain_qp().  The registry lock, held by the pass, keeps conn in place.
+ */
+static void
+svc_rdma_keepalive_probe(struct svc_rdma_conn *conn)
+{
+	struct ib_rdma_wr wr;
+	const struct ib_send_wr *bad_wr;
+	int rc;
+
+	mtx_assert(&svc_rdma_conns_lock, MA_OWNED);
+
+	if (atomic_readandclear_int(&conn->sc_rx_seen) != 0)
+		return;
+
+	mtx_lock(&conn->sc_lock);
+	if (conn->sc_state != SC_UP || conn->sc_ka_pending) {
+		mtx_unlock(&conn->sc_lock);
+		return;
+	}
+	conn->sc_ka_pending = true;
+	conn->sc_sends++;
+	mtx_unlock(&conn->sc_lock);
+
+	/* No SGE, address or key: nothing at the peer is written. */
+	memset(&wr, 0, sizeof(wr));
+	wr.wr.wr_cqe = &conn->sc_ka_cqe;
+	wr.wr.opcode = IB_WR_RDMA_WRITE;
+	wr.wr.send_flags = IB_SEND_SIGNALED;
+	rc = ib_post_send(conn->sc_id->qp, &wr.wr, &bad_wr);
+
+	mtx_lock(&conn->sc_lock);
+	if (rc != 0)
+		conn->sc_ka_pending = false;
+	if (--conn->sc_sends == 0)
+		wakeup(&conn->sc_upcalls);
+	mtx_unlock(&conn->sc_lock);
+
+	if (rc != 0) {
+		if (ppsratecheck(&svc_rdma_log_last, &svc_rdma_log_pps, 5))
+			printf("nfsrdma: ib_post_send (keepalive) failed: %d\n",
+			    rc);
+		svc_rdma_conn_close(conn);
+	}
+}
+
+/*
+ * The periodic pass (taskqueue_thread).  It posts under the registry lock,
+ * so the thread's linuxkpi current is set up first, as for a reply.  It
+ * re-arms itself until the registry is empty, and the next accept starts it
+ * again.
+ */
+static void
+svc_rdma_keepalive_pass(void *arg __unused, int pending __unused)
+{
+	struct svc_rdma_conn *conn;
+
+	svc_rdma_thread_setup();
+
+	mtx_lock(&svc_rdma_conns_lock);
+	if (atomic_load_acq_int(&svc_rdma_keepalive) != 0) {
+		TAILQ_FOREACH(conn, &svc_rdma_conns, sc_link)
+			svc_rdma_keepalive_probe(conn);
+	}
+	if (TAILQ_EMPTY(&svc_rdma_conns))
+		svc_rdma_keepalive_armed = false;
+	else
+		taskqueue_enqueue_timeout(taskqueue_thread,
+		    &svc_rdma_keepalive_task, svc_rdma_keepalive_ticks());
+	mtx_unlock(&svc_rdma_conns_lock);
+}
+
+/* Called as a connection enters the registry. */
+static void
+svc_rdma_keepalive_arm(void)
+{
+
+	mtx_assert(&svc_rdma_conns_lock, MA_OWNED);
+	if (svc_rdma_keepalive_armed)
+		return;
+	svc_rdma_keepalive_armed = true;
+	taskqueue_enqueue_timeout(taskqueue_thread, &svc_rdma_keepalive_task,
+	    svc_rdma_keepalive_ticks());
+}
+
+void
+svc_rdma_keepalive_init(void)
+{
+
+	TIMEOUT_TASK_INIT(taskqueue_thread, &svc_rdma_keepalive_task, 0,
+	    svc_rdma_keepalive_pass, NULL);
+}
+
+/*
+ * For module unload, once svc_rdma_listen_stop() has emptied the registry
+ * for good: a pass still running finds it empty and does not re-arm.
+ */
+void
+svc_rdma_keepalive_stop(void)
+{
+
+	while (taskqueue_cancel_timeout(taskqueue_thread,
+	    &svc_rdma_keepalive_task, NULL) != 0)
+		taskqueue_drain_timeout(taskqueue_thread,
+		    &svc_rdma_keepalive_task);
+}
+
+/*
  * Free every verbs resource in reverse order of allocation, NULL-guarded, so a
  * partial build unwinds and a second call is harmless; sc_id is left to the
  * teardown, which must already have drained the QP.  The CQs go before the
@@ -815,6 +1025,7 @@ svc_rdma_accept(struct rdma_cm_id *id, const struct rdma_conn_param *peer)
 	TAILQ_INIT(&conn->sc_writes);
 	STAILQ_INIT(&conn->sc_early);
 	conn->sc_write_sink_cqe.done = svc_rdma_wc_write_sink;
+	conn->sc_ka_cqe.done = svc_rdma_wc_keepalive;
 	conn->sc_state = SC_CONNECTING;
 	conn->sc_id = id;
 	id->context = conn;
@@ -837,6 +1048,7 @@ svc_rdma_accept(struct rdma_cm_id *id, const struct rdma_conn_param *peer)
 	 */
 	mtx_lock(&svc_rdma_conns_lock);
 	TAILQ_INSERT_TAIL(&svc_rdma_conns, conn, sc_link);
+	svc_rdma_keepalive_arm();
 	mtx_unlock(&svc_rdma_conns_lock);
 
 	/*
@@ -947,14 +1159,15 @@ svc_rdma_accept(struct rdma_cm_id *id, const struct rdma_conn_param *peer)
 	}
 	/*
 	 * Reserve one maximum Read chain and one inline SEND per receive,
-	 * plus a drain entry. The CQ must fit all WRs flushed on error.
+	 * plus a drain entry and a keepalive probe. The CQ must fit all WRs
+	 * flushed on error.
 	 */
 	max_send_wr = min_t(u32, qp_attr.cap.max_send_wr,
 	    conn->sc_scq->cqe - 1);
-	if (max_send_wr <= SVC_RDMA_MAX_WRITE_WRS + 2)
+	if (max_send_wr <= SVC_RDMA_MAX_WRITE_WRS + 3)
 		goto fail;
 	max_wr = min_t(u32, max_wr,
-	    (max_send_wr - (SVC_RDMA_MAX_WRITE_WRS + 2)) /
+	    (max_send_wr - (SVC_RDMA_MAX_WRITE_WRS + 3)) /
 	    (SVC_RDMA_MAX_READ_SEGS + 1));
 	/* Keep one receive WR for ib_drain_qp(). */
 	if (qp_attr.cap.max_recv_wr <= 1)
@@ -965,7 +1178,7 @@ svc_rdma_accept(struct rdma_cm_id *id, const struct rdma_conn_param *peer)
 		goto fail;
 	}
 	/* Forward credits do not bound replies awaiting local completion. */
-	conn->sc_write_limit = (max_send_wr - 1 -
+	conn->sc_write_limit = (max_send_wr - 2 -
 	    max_wr * (SVC_RDMA_MAX_READ_SEGS + 1)) /
 	    (SVC_RDMA_MAX_WRITE_WRS + 1);
 	KASSERT(conn->sc_write_limit > 0, ("nfsrdma: no reply SQ space"));

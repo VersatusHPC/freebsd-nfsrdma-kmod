@@ -56,8 +56,9 @@ static const struct svc_rdma_verbs_ops ibcore_verbs_ops = {
 
 /*
  * Unload order: deregister the vm_lowmem handler before draining the sink
- * cache, revoke the verbs table before stopping the listener, destroy the
- * locks last.
+ * cache, withdraw the verbs table, which stops the listener and frees every
+ * connection, stop the keepalive pass once none is left, destroy the locks
+ * last.
  *
  * MOD_LOAD must not unwind on failure.  module_register_init() calls
  * MOD_UNLOAD itself when MOD_LOAD returns nonzero, so unwinding here would
@@ -75,6 +76,7 @@ nfsrdma_evhand(module_t mod __unused, int event, void *arg __unused)
 		    MTX_DEF);
 		mtx_init(&svc_rdma_conns_lock, "nfsrdma_conns", NULL, MTX_DEF);
 		mtx_init(&svc_rdma_sink_lock, "nfsrdma_sink", NULL, MTX_DEF);
+		svc_rdma_keepalive_init();
 		error = svc_rdma_register_verbs(&ibcore_verbs_ops);
 		if (error != 0) {
 			printf("nfsrdma: svc_rdma_register_verbs failed: %d\n",
@@ -102,6 +104,7 @@ nfsrdma_evhand(module_t mod __unused, int event, void *arg __unused)
 		}
 		svc_rdma_unregister_verbs(&ibcore_verbs_ops);
 		svc_rdma_listen_stop();
+		svc_rdma_keepalive_stop();
 		svc_rdma_sink_drain();
 		mtx_destroy(&svc_rdma_sink_lock);
 		mtx_destroy(&svc_rdma_conns_lock);

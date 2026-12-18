@@ -106,6 +106,10 @@ svc_rdma_wc_recv(struct ib_cq *cq, struct ib_wc *wc)
 		return;
 	}
 
+	/* Any receive shows the keepalive pass a live peer. */
+	if (atomic_load_acq_int(&conn->sc_rx_seen) == 0)
+		atomic_store_rel_int(&conn->sc_rx_seen, 1);
+
 	/*
 	 * Parse before reposting.  The device already caps wc->byte_len at the
 	 * posted SGE length, but clamping again means the parser can never be

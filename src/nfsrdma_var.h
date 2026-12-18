@@ -104,6 +104,14 @@ CTASSERT(SVC_RDMA_SEND_DEPTH > SVC_RDMA_FORWARD_CREDITS);
 CTASSERT(SVC_RDMA_MAX_BCK_CREDITS <= SVC_RDMA_SEND_DEPTH);
 
 /*
+ * Seconds between passes over the connections, each of which probes the ones
+ * that received nothing since the pass before.  The default finds a silent
+ * peer within about an NFSv4 lease.
+ */
+#define	SVC_RDMA_KEEPALIVE	60
+#define	SVC_RDMA_KEEPALIVE_MAX	3600
+
+/*
  * Caps the inbound length pulled from one read list.  A local constant, not
  * a peer-supplied sum: a request asking for more is closed.  Allow one page
  * for RPC framing beyond a 1 MiB NFS WRITE payload.  The companion
@@ -346,7 +354,7 @@ struct svc_rdma_send {
  * enqueues sc_teardown, which is the one place that frees the verbs
  * resources and calls rdma_destroy_id().
  *
- * sc_reposts, sc_sends and sc_upcalls count in-flight reposts, reply sends
+ * sc_reposts, sc_sends and sc_upcalls count in-flight reposts, send posts
  * and consumer upcalls.  The teardown drains all three in one barrier before
  * ib_drain_qp(), so nothing can be posted behind the drain sentinel, and
  * before delivering sro_disconnect, so the consumer may free its per-
@@ -377,7 +385,18 @@ struct svc_rdma_conn {
 		SC_CLOSING
 	}			 sc_state;
 	int			 sc_reposts;	/* in-flight reposts (sc_lock) */
-	int			 sc_sends;	/* in-flight reply sends (sc_lock) */
+	int			 sc_sends;	/* in-flight sends (sc_lock) */
+	/*
+	 * A reliable connected queue pair has no keepalive: once the peer is
+	 * gone with nothing outstanding here, no completion and no CM event
+	 * ever reports it.  Each receive sets sc_rx_seen; the periodic pass
+	 * clears it and probes a connection that stayed silent since the pass
+	 * before.  At most one probe is outstanding, in the send-queue entry
+	 * accept keeps for it.
+	 */
+	u_int			 sc_rx_seen;	/* receive since last pass */
+	bool			 sc_ka_pending;	/* probe posted (sc_lock) */
+	struct ib_cqe		 sc_ka_cqe;	/* probe completion */
 	/*
 	 * A peer's first inline call can complete before the ESTABLISHED
 	 * handler has run sro_newconn.  An RC client never retransmits a
@@ -495,6 +514,8 @@ void	svc_rdma_read_free(struct svc_rdma_conn *conn,
 void	svc_rdma_wc_write_sink(struct ib_cq *cq, struct ib_wc *wc);
 void	svc_rdma_write_free(struct svc_rdma_write_state *ws);
 void	svc_rdma_conn_close(struct svc_rdma_conn *conn);
+void	svc_rdma_keepalive_init(void);
+void	svc_rdma_keepalive_stop(void);
 int	svc_rdma_send_error(struct svc_rdma_conn *conn, uint32_t xid,
 	    uint32_t errcode);
 void	svc_rdma_conn_peeraddr(struct svc_rdma_conn *conn,
