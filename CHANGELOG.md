@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased
+## 0.3.2026122000
 
 - Probe silent connections with a zero-length RDMA Write and close the ones
   whose peer no longer acknowledges, so a client that loses power no longer
