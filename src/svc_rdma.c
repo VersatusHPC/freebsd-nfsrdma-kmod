@@ -1344,11 +1344,8 @@ svc_rdma_sro_newconn(void *ctx, struct svc_rdma_conn *conn)
 	svc_rdma_conn_set_ctx_wrap(conn, xprt);
 
 	/*
-	 * The allocation reference now belongs to the connection, which points
-	 * at the transport until sro_disconnect releases it.  The pool's
-	 * reference cannot stand in for it: a pool thread drops that one as
-	 * soon as xp_stat reports the transport dead, which can be before the
-	 * verbs layer has delivered its last upcall.
+	 * The connection keeps the allocation reference because a pool thread
+	 * can unregister the transport before sro_disconnect.
 	 */
 }
 
@@ -1537,12 +1534,12 @@ svc_rdma_sro_recv_mbuf(void *ctx, struct svc_rdma_conn *conn, struct mbuf *m,
  * sro_disconnect: the connection is going away.  Sleepable, delivered once and
  * paired with newconn, after every recv upcall has returned.
  *
- * xprt_unregister() drops the pool's reference, as in svc_vc, and the last
- * line drops the connection's.  xp_destroy runs when the last holder lets
- * go, which can be later: a pool thread still in xp_recv, a request, a
- * callback being sent and an NFSv4.1 session each hold their own.  xr_conn
- * is cleared under xr_lock first, so a thread reaching xp_reply afterwards
- * drops the reply.
+ * Refcounting follows svc_vc: xprt_unregister() drops the pool's reference
+ * while a pool thread still in xp_recv holds its own, so xp_destroy runs only
+ * once that thread releases.  xr_conn is cleared under xr_lock first, so a
+ * thread reaching xp_reply afterwards drops the reply.  Other holders may
+ * keep the transport alive after sro_disconnect releases the connection's
+ * reference.
  */
 static void
 svc_rdma_sro_disconnect(void *ctx, struct svc_rdma_conn *conn)
@@ -1581,12 +1578,7 @@ svc_rdma_sro_disconnect(void *ctx, struct svc_rdma_conn *conn)
 	 */
 	xprt_unregister(xprt);
 
-	/*
-	 * Then the connection's.  It kept the transport in place for the
-	 * lines above even if a pool thread saw xr_died, unregistered and
-	 * released first, whether that was set here or earlier by a stalled
-	 * callback window.
-	 */
+	/* Release the reference the connection kept since sro_newconn. */
 	SVC_RELEASE(xprt);
 }
 

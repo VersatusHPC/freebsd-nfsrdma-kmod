@@ -52,11 +52,7 @@ SYSCTL_PROC(_vfs_nfsd, OID_AUTO, rdma_callback_credits,
 
 static u_int svc_rdma_keepalive = SVC_RDMA_KEEPALIVE;
 
-/*
- * Only stores the interval.  The handler also runs for the loader tunable,
- * before MOD_LOAD has set up any lock, so it cannot arm the pass itself; the
- * pass reads the value each time it re-arms.
- */
+/* Also runs for the loader tunable, before MOD_LOAD initializes the locks. */
 static int
 sysctl_nfsd_rdma_keepalive(SYSCTL_HANDLER_ARGS)
 {
@@ -618,39 +614,13 @@ svc_rdma_conn_close(struct svc_rdma_conn *conn)
 	mtx_unlock(&conn->sc_lock);
 }
 
-/*
- * Liveness of a silent peer.  A reliable connected queue pair stays in RTS
- * for as long as nothing is sent on it, whether or not the other end still
- * exists.  A client that loses power sends no DREQ, and with no work request
- * outstanding here nothing ever times out, so the connection would keep its
- * queue pair, mapped buffers and SVCXPRT until nfsd stops.  The krpc idle
- * reaper is no answer: it would also take a healthy idle client, and it
- * shuts down a socket this transport does not have.
- *
- * Instead one task passes over the registry every vfs.nfsd.rdma_keepalive
- * seconds, and only while there are connections.  A connection that received
- * anything since the pass before is left alone.  Any other is sent a
- * zero-length RDMA Write.  The peer's adapter acknowledges that by itself,
- * consuming no receive and checking no remote key (InfiniBand C9-88), so a
- * live peer just completes the probe and its upper layer never sees it.  The
- * queue pair must permit RDMA Writes, which the CM enables on every queue
- * pair it brings up and which a client needs anyway to be sent a reply
- * longer than the inline limit.
- *
- * A dead peer acknowledges nothing.  The queue pair sends the probe once and
- * then as many more times as the retry count the CM negotiated, waits the
- * acknowledgement timeout each time, and completes it in error; the
- * connection then goes through the ordinary teardown.  The probe is posted
- * no later than the second pass after the peer vanished, so the connection
- * is reclaimed within about two intervals and that retry time.
- */
+/* An idle RC queue pair reports nothing when its peer vanishes. */
 static struct timeout_task svc_rdma_keepalive_task;
 static bool svc_rdma_keepalive_armed;	/* svc_rdma_conns_lock */
 
 /*
- * With probing disabled the pass keeps its schedule at the default interval
- * and probes nothing, so that enabling it again reaches the connections
- * already up.
+ * While disabled the pass keeps running, so that enabling it reaches the
+ * connections already up.
  */
 static int
 svc_rdma_keepalive_ticks(void)
@@ -663,12 +633,7 @@ svc_rdma_keepalive_ticks(void)
 	return (secs * hz);
 }
 
-/*
- * Probe completion, on the send CQ.  For a lost peer the status is retry
- * exhaustion.  Whatever the status, a failed work request leaves the queue
- * pair in the error state, so the connection is closed.  For a flush caused
- * by the teardown's own drain the close finds SC_CLOSING and does nothing.
- */
+/* A completion in error leaves an RC queue pair in the error state. */
 static void
 svc_rdma_wc_keepalive(struct ib_cq *cq, struct ib_wc *wc)
 {
@@ -693,10 +658,8 @@ svc_rdma_wc_keepalive(struct ib_cq *cq, struct ib_wc *wc)
 }
 
 /*
- * Probe one connection unless it showed life since the pass before.  The post
- * follows the reply send: gated on SC_UP and counted in sc_sends, so the
- * teardown barrier waits it out and the probe is on the send queue ahead of
- * ib_drain_qp().  The registry lock, held by the pass, keeps conn in place.
+ * Counting the post in sc_sends makes the teardown barrier wait for it
+ * before ib_drain_qp().  The registry lock keeps conn in place.
  */
 static void
 svc_rdma_keepalive_probe(struct svc_rdma_conn *conn)
@@ -719,7 +682,10 @@ svc_rdma_keepalive_probe(struct svc_rdma_conn *conn)
 	conn->sc_sends++;
 	mtx_unlock(&conn->sc_lock);
 
-	/* No SGE, address or key: nothing at the peer is written. */
+	/*
+	 * An RDMA Write consumes no receive and a zero-length one skips the
+	 * R_Key check, but the peer QP must permit RDMA Writes.
+	 */
 	memset(&wr, 0, sizeof(wr));
 	wr.wr.wr_cqe = &conn->sc_ka_cqe;
 	wr.wr.opcode = IB_WR_RDMA_WRITE;
@@ -741,17 +707,12 @@ svc_rdma_keepalive_probe(struct svc_rdma_conn *conn)
 	}
 }
 
-/*
- * The periodic pass (taskqueue_thread).  It posts under the registry lock,
- * so the thread's linuxkpi current is set up first, as for a reply.  It
- * re-arms itself until the registry is empty, and the next accept starts it
- * again.
- */
 static void
 svc_rdma_keepalive_pass(void *arg __unused, int pending __unused)
 {
 	struct svc_rdma_conn *conn;
 
+	/* linuxkpi current is allocated on first use, which can sleep. */
 	svc_rdma_thread_setup();
 
 	mtx_lock(&svc_rdma_conns_lock);
@@ -767,7 +728,6 @@ svc_rdma_keepalive_pass(void *arg __unused, int pending __unused)
 	mtx_unlock(&svc_rdma_conns_lock);
 }
 
-/* Called as a connection enters the registry. */
 static void
 svc_rdma_keepalive_arm(void)
 {
@@ -789,8 +749,8 @@ svc_rdma_keepalive_init(void)
 }
 
 /*
- * For module unload, once svc_rdma_listen_stop() has emptied the registry
- * for good: a pass still running finds it empty and does not re-arm.
+ * Call after svc_rdma_listen_stop(): a pass re-arms while the registry has
+ * entries.
  */
 void
 svc_rdma_keepalive_stop(void)

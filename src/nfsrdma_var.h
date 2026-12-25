@@ -103,11 +103,7 @@ extern struct svc_rdma_listener svc_rdma_listener;
 CTASSERT(SVC_RDMA_SEND_DEPTH > SVC_RDMA_FORWARD_CREDITS);
 CTASSERT(SVC_RDMA_MAX_BCK_CREDITS <= SVC_RDMA_SEND_DEPTH);
 
-/*
- * Seconds between passes over the connections, each of which probes the ones
- * that received nothing since the pass before.  The default finds a silent
- * peer within about an NFSv4 lease.
- */
+/* Probe interval in seconds: the default and the largest accepted. */
 #define	SVC_RDMA_KEEPALIVE	60
 #define	SVC_RDMA_KEEPALIVE_MAX	3600
 
@@ -386,16 +382,9 @@ struct svc_rdma_conn {
 	}			 sc_state;
 	int			 sc_reposts;	/* in-flight reposts (sc_lock) */
 	int			 sc_sends;	/* in-flight sends (sc_lock) */
-	/*
-	 * A reliable connected queue pair has no keepalive: once the peer is
-	 * gone with nothing outstanding here, no completion and no CM event
-	 * ever reports it.  Each receive sets sc_rx_seen; the periodic pass
-	 * clears it and probes a connection that stayed silent since the pass
-	 * before.  At most one probe is outstanding, in the send-queue entry
-	 * accept keeps for it.
-	 */
+	/* One reserved send-queue entry: at most one probe is outstanding. */
 	u_int			 sc_rx_seen;	/* receive since last pass */
-	bool			 sc_ka_pending;	/* probe posted (sc_lock) */
+	bool			 sc_ka_pending;	/* in-flight probe (sc_lock) */
 	struct ib_cqe		 sc_ka_cqe;	/* probe completion */
 	/*
 	 * A peer's first inline call can complete before the ESTABLISHED

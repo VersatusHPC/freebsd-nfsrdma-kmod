@@ -56,9 +56,8 @@ static const struct svc_rdma_verbs_ops ibcore_verbs_ops = {
 
 /*
  * Unload order: deregister the vm_lowmem handler before draining the sink
- * cache, withdraw the verbs table, which stops the listener and frees every
- * connection, stop the keepalive pass once none is left, destroy the locks
- * last.
+ * cache, revoke the verbs table before stopping the listener, stop the
+ * keepalive pass after the listener, destroy the locks last.
  *
  * MOD_LOAD must not unwind on failure.  module_register_init() calls
  * MOD_UNLOAD itself when MOD_LOAD returns nonzero, so unwinding here would
