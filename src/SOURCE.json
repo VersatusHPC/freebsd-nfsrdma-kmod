@@ -4,22 +4,22 @@
     "LICENSE": "61bbc275ecd910cdcde2f348252d69635a34802ea8cf6802addaa2ae598c8bfe",
     "Makefile": "af5379f31c3d5712776c2f87a5e6cb5aead0b25def1a89c5a6e05d3cde3ebc12",
     "README.md": "65e59e91666de85fa609ce6ab1dfd17b8f3dbbc32048206d48934515e2744938",
-    "nfsrdma_conn.c": "8796d272a0b9102b2d44f1d326d6dbd8109fc4fd8c14d9ef95e46fe59f5ece4c",
+    "nfsrdma_conn.c": "b691dd161d888350fa6e5ea88d23f131fee060e0eee831763a58b1cb4a2da04b",
     "nfsrdma_data.c": "06c8cbc9028a1861ba4fbda1d46dea66c0aec618d3e7610339c73418a0d08fa0",
     "nfsrdma_decode.c": "4ee572023f53565fd6fe899290211ec0816257ec4698f0f7795c032a439d121f",
     "nfsrdma_sink.c": "47454df7a88a1c427ef51850da55c7a6fc1480cbdd9e10e047ee9272db1c9292",
-    "nfsrdma_var.h": "f17f741449278755f3e8e05facb90879c7cc34043aec1720c525a589c5bdd364",
+    "nfsrdma_var.h": "0de092163f833e0f024d8de9054409a1a24c767a1ec98964344354ca449c1997",
     "rpc/svc_rdma.h": "5036853b0a33b691b5824b3190315ab9f63c8a01447e030d5de591d1ddd7343f",
-    "svc_rdma.c": "c2334e9319413ca2fcf1a1f907fc699f049ca04615b676c31fa3aa4461e9ad2a",
-    "svc_verbs.c": "17c89e317319b6e678e3603d819305156bab2531788c51da895d30f4f6b2291f"
+    "svc_rdma.c": "9873500a2240c3401da0929c8366f4ceedb5a1bed82ad3e322dc28984b7f8c3b",
+    "svc_verbs.c": "fad46fbb137c4894ed3c6f40afec06e3bfbb4bfcad59e8dabc396d10c574e8ac"
   },
   "freebsd_base": "b3860403a7cfbd32e4b21f214c2d3a46ef1a27b9",
-  "source_revision": "56a66f4fc66832ab7e032336ce604d8ddf6cc363",
+  "source_revision": "f23ca237bcc2115463a73286730ffeaa5752eb1c",
   "templates": {
     "Makefile.in": "2b30f8a61923a616a6bb6c41aa2bd824826836f2f72942e168b54e58f2676e68",
     "SOURCE-README.md": "65e59e91666de85fa609ce6ab1dfd17b8f3dbbc32048206d48934515e2744938",
     "module.Makefile": "af5379f31c3d5712776c2f87a5e6cb5aead0b25def1a89c5a6e05d3cde3ebc12",
     "pkg-descr": "9284d2d524628c369099b0cdc79cb06ae5f7ed27fe8bc672202ad5a8e597389b"
   },
-  "version": "0.3.2026122000"
+  "version": "0.3.2026122500"
 }

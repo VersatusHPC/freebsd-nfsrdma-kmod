@@ -1,5 +1,10 @@
 # Changes
 
+## 0.3.2026122500
+
+- Shorten the source comments added in the previous release.
+- Module code is unchanged from 0.3.2026122000.
+
 ## 0.3.2026122000
 
 - Probe silent connections and close the ones whose client is gone.
