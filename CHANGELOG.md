@@ -1,5 +1,11 @@
 # Changes
 
+## 0.3.2026122700
+
+- Fix export checks for IPv6 link-local clients. As with TCP, include
+  the server's receiving interface in the host entry in `/etc/exports`,
+  for example `fe80::1%mce0`.
+
 ## 0.3.2026122500
 
 - Shorten the source comments added in the previous release.

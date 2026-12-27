@@ -37,12 +37,12 @@ Download both archives from the
 [releases page](https://github.com/VersatusHPC/freebsd-nfsrdma-kmod/releases)
 and copy them to `/path/to/downloads` on the FreeBSD host:
 
-- `nfsrdma-kmod-0.3.2026122500.tar.gz`: module source.
-- `nfsrdma-kmod-port-0.3.2026122500.tar.gz`: port recipe and distinfo.
+- `nfsrdma-kmod-0.3.2026122700.tar.gz`: module source.
+- `nfsrdma-kmod-port-0.3.2026122700.tar.gz`: port recipe and distinfo.
 
 ```sh
 cd /path/to/downloads
-tar -xzf nfsrdma-kmod-port-0.3.2026122500.tar.gz
+tar -xzf nfsrdma-kmod-port-0.3.2026122700.tar.gz
 cd nfsrdma-kmod
 make DISTDIR=/path/to/downloads SRC_BASE=/usr/src stage check-plist package
 ```
@@ -57,6 +57,9 @@ make DISTDIR=/path/to/downloads SRC_BASE=/usr/src install
 
 Set up the RDMA interface and NFS exports first. The FreeBSD `nfsd` rc script
 must support `nfs_server_rdma_enable` and `nfs_server_rdma_listen`.
+
+For a link-local IPv6 client, include the server's receiving interface
+in the host entry in `/etc/exports`, for example `fe80::1%mce0`.
 
 Stop nfsd before loading or replacing the module. If an older copy is loaded,
 unload it after nfsd stops. Run these commands as root:
