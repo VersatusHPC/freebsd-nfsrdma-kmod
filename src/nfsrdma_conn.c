@@ -478,6 +478,10 @@ void
 svc_rdma_conn_peeraddr(struct svc_rdma_conn *conn, struct sockaddr_storage *ss)
 {
 	struct sockaddr *sa;
+#ifdef INET6
+	struct sockaddr_in6 *sin6;
+	int ifindex;
+#endif
 
 	memset(ss, 0, sizeof(*ss));
 	if (conn->sc_id == NULL)
@@ -494,6 +498,11 @@ svc_rdma_conn_peeraddr(struct svc_rdma_conn *conn, struct sockaddr_storage *ss)
 	case AF_INET6:
 		memcpy(ss, sa, sizeof(struct sockaddr_in6));
 		ss->ss_len = sizeof(struct sockaddr_in6);
+		sin6 = (struct sockaddr_in6 *)ss;
+		ifindex = conn->sc_id->route.addr.dev_addr.bound_dev_if;
+		if (IN6_IS_ADDR_LINKLOCAL(&sin6->sin6_addr) &&
+		    sin6->sin6_scope_id == 0 && ifindex > 0)
+			sin6->sin6_scope_id = ifindex;
 		break;
 #endif
 	default:
